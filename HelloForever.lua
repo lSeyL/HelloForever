@@ -120,6 +120,8 @@ local soundSets = {
         "melisko-jebem-ja-vasho.mp3",
         "melisko-jezis-maria-aha-co-je-tu.mp3",
         "melisko-no-toto-som-nevideu.mp3",
+        "melisko-anoo.mp3",
+        "melisko-co-mam-kradnut.mp3",
     },
     win = {
         folder = "random-rollwin-sounds",
@@ -130,6 +132,8 @@ local soundSets = {
         "prekvapko.mp3",
         "san_andreas_cj_NO_SHIT.mp3",
         "yoda.mp3",
+        "dobre-tak-tych.mp3",
+        "tutovka.mp3",
     },
     loss = {
         folder = "random-rollloss-sounds",
@@ -146,6 +150,30 @@ local soundSets = {
         "to-som-si-mohol-myslet.mp3",
         "vasky.mp3",
         "zakerny-potkan.mp3",
+        "Among-us.mp3",
+        "norka-rage2.mp3",
+        "norka-rage3.mp3",
+        "rysave-prasce.mp3",
+        "to-mi-nevychadza.mp3",
+    },
+    -- Hrá len tomu, komu padla 1 (/iq, /cicina, výzva, roll o item). Namiesto win/loss zvuku.
+    roll1 = {
+        folder = "roll1",
+        "gta-wasted.mp3",
+        "xp-shutdown.mp3",
+        "nelson-haha.mp3",
+        "roblox-oof.mp3",
+        "xp-error.mp3",
+        "wii-strike.mp3",
+    },
+    -- Padla presne 7 / 9: vždy tento zvuk namiesto win/loss.
+    roll7 = {
+        folder = "roll7",
+        "hetes.mp3",
+    },
+    roll9 = {
+        folder = "roll9",
+        "devat.mp3",
     },
 }
 local meliskoSounds = soundSets.melisko
@@ -157,6 +185,9 @@ local soundPools = {
     win = { "win" },
     loss = { "loss", "melisko" },
     all = { "melisko", "win", "loss" },
+    roll1 = { "roll1" },
+    roll7 = { "roll7" },
+    roll9 = { "roll9" },
 }
 
 local function playSound(setName, index)
@@ -173,6 +204,9 @@ local function pickRandom(poolName)
     for _, setName in ipairs(pool) do
         total = total + #soundSets[setName]
     end
+    if total == 0 then
+        return
+    end
     local pick = math.random(total)
     for _, setName in ipairs(pool) do
         local count = #soundSets[setName]
@@ -183,7 +217,28 @@ local function pickRandom(poolName)
     end
 end
 local function playRandom(poolName)
-    return playSound(pickRandom(poolName))
+    local setName, index = pickRandom(poolName)
+    if not setName then
+        return false, poolName .. " (prázdna sada)"
+    end
+    return playSound(setName, index)
+end
+
+-- Padla mi 1, 7 alebo 9: špeciálny zvuk len pre mňa namiesto win/loss.
+local specialRolls = { [1] = "roll1", [7] = "roll7", [9] = "roll9" }
+-- Prehra: s 15 % šancou zaznie zvuk z roll1, inak klasicky loss/melisko.
+local lossRollOneChance = 0.15
+local function playLoss()
+    if math.random() < lossRollOneChance then
+        return playRandom("roll1")
+    end
+    return playRandom("loss")
+end
+local function isSpecialRoll(value)
+    return specialRolls[value] ~= nil
+end
+local function playSpecialRoll(value)
+    playRandom(specialRolls[value])
 end
 
 -- Porovnanie /iq a /cicina v party: keď do minúty niekto v rovnakej kategórii
@@ -212,7 +267,7 @@ local function compareRolls(kind)
     end
     if higherBy then
         mine.lost = true
-        playRandom("loss")
+        playLoss()
         print(("HelloForever: %s má %d, ty %d. Prehral si."):format(higherBy, higherValue, mine.value))
     elseif lowerBy and not mine.won then
         mine.won = true
@@ -222,7 +277,11 @@ local function compareRolls(kind)
 end
 
 local function recordMyRoll(kind, value)
-    myRolls[kind] = { value = value, time = GetTime() }
+    -- Pri 1/7/9 hrá špeciálny zvuk hneď; lost = true, aby neskôr nezaznel aj win/loss zvuk.
+    myRolls[kind] = { value = value, time = GetTime(), lost = isSpecialRoll(value) }
+    if isSpecialRoll(value) then
+        playSpecialRoll(value)
+    end
     local channel = partyChannel()
     if channel then
         C_ChatInfo.SendAddonMessage(challengePrefix, "roll:" .. kind .. ":" .. value, channel)
@@ -241,8 +300,11 @@ end
 -- Keď odpovedia všetci (najneskôr po čase okna), vyzývateľ napíše jednu súhrnnú
 -- správu do party a pošle "res:<kind>:<hodnoty>", aby win/loss zvuk zaznel všetkým
 -- zúčastneným naraz pri vyhlásení.
-local challengeTime = 32 -- okno má 30 s, rezerva na doručenie
-local sessions = {}      -- kind -> { channel, myValue, expected, answers, from }
+-- Kto má addon, hneď po prijatí výzvy pošle "ack:<kind>". Čaká sa len na nich,
+-- hráči bez addonu sa ignorujú.
+local challengeTime = 17 -- okno má 15 s, rezerva na doručenie
+local ackTime = 3        -- za ako dlho musia prísť potvrdenia od hráčov s addonom
+local sessions = {}      -- kind -> { channel, myValue, acked, ackDone, answers, from }
 local myAnswers = {}     -- kind -> { value, time }: moja odpoveď čaká na vyhlásenie
 
 -- "Efe Imperial-Realm" -> "Efe"
@@ -252,6 +314,10 @@ local function shortName(sender)
 end
 
 local function playResultSound(myValue, values)
+    if isSpecialRoll(myValue) then
+        playSpecialRoll(myValue)
+        return
+    end
     local skippedMine, higher, lower = false, false, false
     for _, value in ipairs(values) do
         if value == myValue and not skippedMine then
@@ -263,11 +329,13 @@ local function playResultSound(myValue, values)
         end
     end
     if higher then
-        playRandom("loss")
+        playLoss()
     elseif lower then
         playRandom("win")
     end
 end
+
+local checkSession
 
 local function finishSession(kind)
     local session = sessions[kind]
@@ -328,17 +396,37 @@ local function finishSession(kind)
     playResultSound(session.myValue, values)
 end
 
+-- Hotovo, keď uplynulo okno na potvrdenia a odpovedali všetci, čo potvrdili.
+checkSession = function(kind)
+    local session = sessions[kind]
+    if not session or not session.ackDone then
+        return
+    end
+    for sender in pairs(session.acked) do
+        if not session.from[sender] then
+            return
+        end
+    end
+    finishSession(kind)
+end
+
 local function startSession(kind, channel)
     local _, value = challenges[kind].roll()
-    local category = channel == "INSTANCE_CHAT" and LE_PARTY_CATEGORY_INSTANCE or LE_PARTY_CATEGORY_HOME
     local session = {
         channel = channel,
         myValue = value,
-        expected = GetNumGroupMembers(category) - 1,
+        acked = {},
+        ackDone = false,
         answers = { { name = UnitName("player"), value = value } },
         from = {},
     }
     sessions[kind] = session
+    C_Timer.After(ackTime, function()
+        if sessions[kind] == session then
+            session.ackDone = true
+            checkSession(kind)
+        end
+    end)
     C_Timer.After(challengeTime, function()
         if sessions[kind] == session then
             finishSession(kind)
@@ -352,9 +440,15 @@ local function recordAnswer(kind, sender, value)
         return
     end
     session.from[sender] = true
+    session.acked[sender] = true
     session.answers[#session.answers + 1] = { name = shortName(sender), value = value }
-    if #session.answers - 1 >= session.expected then
-        finishSession(kind)
+    checkSession(kind)
+end
+
+local function recordAck(kind, sender)
+    local session = sessions[kind]
+    if session and not session.from[sender] then
+        session.acked[sender] = true
     end
 end
 
@@ -363,7 +457,7 @@ StaticPopupDialogs[challengePopup] = {
     text = "%s ta vyzyva na %s. Prijimas?",
     button1 = YES,
     button2 = NO,
-    timeout = 30,
+    timeout = 15,
     whileDead = true,
     hideOnEscape = true,
     noCancelOnEscape = true,
@@ -392,6 +486,9 @@ local function showChallenge(kind, sender, channel, preview)
         local popup = StaticPopup_Show(challengePopup, sender, challenge.label,
             { sender = sender, challenge = challenge, channel = channel, preview = preview })
         lastReceived = popup and "okno zobrazené" or "výzva doručená, okno sa neotvorilo"
+        if popup and not preview then
+            C_ChatInfo.SendAddonMessage(challengePrefix, "ack:" .. kind, channel)
+        end
     else
         lastReceived = challenge and "okno výzvy už je otvorené" or "neznámy typ výzvy"
     end
@@ -413,6 +510,9 @@ challengeEvents:SetScript("OnEvent", function(_, _, prefix, message, channel, se
     if issecretvalue(sender) or issecretvalue(channel) or issecretvalue(message) then
         lastReceived = "klient skryl údaje výzvy"
         return
+    end
+    if message:match("^lte?:") then
+        return -- loot tabuľka, spracúva ju lootNet
     end
     local meliskoIndex = tonumber(message:match("^melisko:(%d+)$"))
     if meliskoIndex then
@@ -436,6 +536,14 @@ challengeEvents:SetScript("OnEvent", function(_, _, prefix, message, channel, se
     if answerKind then
         if challenges[answerKind] and not isSelf(sender) and inGroupChannel(channel) then
             recordAnswer(answerKind, sender, tonumber(answerValue) or false)
+        end
+        return
+    end
+    -- Potvrdenie, že spoluhráč má addon a výzva sa mu zobrazila.
+    local ackKind = message:match("^ack:(%a+)$")
+    if ackKind then
+        if challenges[ackKind] and not isSelf(sender) and inGroupChannel(channel) then
+            recordAck(ackKind, sender)
         end
         return
     end
@@ -472,11 +580,9 @@ challengeEvents:SetScript("OnEvent", function(_, _, prefix, message, channel, se
     showChallenge(message, sender, channel)
 end)
 
--- Roll o item: keď si hodil Need, Greed alebo Transmog a drop má víťaza, s 70 %
--- šancou sa prehrá win alebo loss zvuk. Pass a drop bez tvojho rollu nerobia nič.
+-- Roll o item: keď si hodil Need, Greed alebo Transmog a drop má víťaza, vždy
+-- sa prehrá win alebo loss zvuk. Pass a drop bez tvojho rollu nerobia nič.
 -- Výsledky berie z histórie lootu, takže ostatní addon mať nemusia.
-local lootSoundChance = 0.7
-
 local function plain(value, kind)
     if not issecretvalue(value) and type(value) == kind then
         return value
@@ -494,11 +600,483 @@ local function isRoll(state)
 end
 
 local function lootSound(setName)
-    if math.random() < lootSoundChance then
+    if setName == "loss" then
+        playLoss()
+    else
         playRandom(setName)
-        return ""
     end
-    return " (bez zvuku, 30 %)"
+    return ""
+end
+
+-- Loot tabuľka: kto koľkokrát dal Need/Greed/Transmog/Pass a koľko vyhral za dungeon.
+-- Údaje berie z histórie lootu (vidí rolly všetkých), takže ich má každý s addonom.
+-- Po porazení posledného bossa (a dorollovaní jeho lootu) sa okno ukáže samo;
+-- záloha je odchod z dungeonu. Leader potom pošle svoju tabuľku ostatným s addonom.
+local loot
+local lootFrame
+local showLoot
+
+local function newLootSession(name, instanceID)
+    loot = { dungeon = name or "?", instanceID = instanceID, players = {}, drops = 0 }
+    HelloForeverLoot = loot
+end
+
+local function stripRealm(name)
+    return (strsplit("-", name))
+end
+
+local function lootPlayer(data, name, class)
+    local p = data.players[name]
+    if not p then
+        p = { name = name, wins = 0, need = 0, greed = 0, transmog = 0, pass = 0, items = {} }
+        data.players[name] = p
+    end
+    p.class = p.class or class
+    return p
+end
+
+local function recordLootDrop(drop)
+    if not loot then
+        local name, _, _, _, _, _, _, instanceID = GetInstanceInfo()
+        newLootSession(name, instanceID)
+    end
+    loot.drops = loot.drops + 1
+    local item = plain(drop.itemHyperlink, "string") or "item"
+    local winnerCredited = false
+    for _, info in ipairs(type(drop.rollInfos) == "table" and drop.rollInfos or {}) do
+        local name = type(info) == "table" and plain(info.playerName, "string")
+        if name then
+            local p = lootPlayer(loot, stripRealm(name), plain(info.playerClass, "string"))
+            local state = plain(info.state, "number")
+            if state == rollStates.NeedMainSpec or state == rollStates.NeedOffSpec then
+                p.need = p.need + 1
+            elseif state == rollStates.Greed then
+                p.greed = p.greed + 1
+            elseif state == rollStates.Transmog then
+                p.transmog = p.transmog + 1
+            elseif state == rollStates.Pass then
+                p.pass = p.pass + 1
+            end
+            local roll = plain(info.roll, "number")
+            if roll and isRoll(state) then
+                p.best = math.max(p.best or roll, roll)
+                p.worst = math.min(p.worst or roll, roll)
+            end
+            if plain(info.isWinner, "boolean") then
+                p.wins = p.wins + 1
+                p.items[#p.items + 1] = item
+                winnerCredited = true
+            end
+        end
+    end
+    local winnerName = type(drop.winner) == "table" and plain(drop.winner.playerName, "string")
+    if winnerName and not winnerCredited then
+        local p = lootPlayer(loot, stripRealm(winnerName), plain(drop.winner.playerClass, "string"))
+        p.wins = p.wins + 1
+        p.items[#p.items + 1] = item
+    end
+    if lootFrame and lootFrame:IsShown() and lootFrame.data == loot then
+        showLoot(loot)
+    end
+end
+
+local function sortedPlayers(data)
+    local list = {}
+    for _, p in pairs(data.players) do
+        list[#list + 1] = p
+    end
+    table.sort(list, function(a, b)
+        if a.wins ~= b.wins then
+            return a.wins > b.wins
+        end
+        local ar, br = a.need + a.greed + a.transmog, b.need + b.greed + b.transmog
+        if ar ~= br then
+            return ar > br
+        end
+        return a.name < b.name
+    end)
+    return list
+end
+
+local function classColor(class)
+    local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    return color and color.colorStr or "ffffffff"
+end
+
+local function colored(p)
+    return "|c" .. classColor(p.class) .. p.name .. "|r"
+end
+
+-- Vtipné tituly: kto má v danej kategórii najviac (pri remíze prvý podľa poradia).
+local function lootTitles(data)
+    local list = sortedPlayers(data)
+    local function top(field, lowest)
+        local best
+        for _, p in ipairs(list) do
+            local v = p[field]
+            if v and (lowest or v > 0) and (not best or (lowest and v < best[field]) or (not lowest and v > best[field])) then
+                best = p
+            end
+        end
+        return best
+    end
+    local titles = {}
+    local function add(label, p, value)
+        if p then
+            titles[#titles + 1] = { label = label, player = p, value = value }
+        end
+    end
+    local goblin, king, lucky, unlucky = top("need"), top("pass"), top("best"), top("worst", true)
+    add("Need goblin", goblin, goblin and goblin.need .. "x Need")
+    add("Pass kráľ", king, king and king.pass .. "x Pass")
+    add("Šťastlivec", lucky, lucky and "hodil " .. lucky.best)
+    add("Smoliar", unlucky, unlucky and "hodil " .. unlucky.worst)
+    return titles
+end
+
+local lootColumns = {
+    { key = "name", title = "Hráč", width = 140, justify = "LEFT" },
+    { key = "wins", title = "Výhry", width = 52 },
+    { key = "need", title = "Need", width = 52 },
+    { key = "greed", title = "Greed", width = 52 },
+    { key = "transmog", title = "Transmog", width = 70 },
+    { key = "pass", title = "Pass", width = 52 },
+    { key = "best", title = "Najvyšší", width = 66 },
+}
+local lootRowHeight = 22
+
+local function sendLootToChat(data)
+    local channel = partyChannel()
+    if not channel then
+        print("HelloForever: do chatu sa dá poslať iba v party.")
+        return
+    end
+    C_ChatInfo.SendChatMessage("Loot za " .. data.dungeon .. " (" .. data.drops .. " itemov):", channel)
+    for _, p in ipairs(sortedPlayers(data)) do
+        C_ChatInfo.SendChatMessage(("%s: %dx výhra | %dx Need, %dx Greed, %dx Transmog, %dx Pass"):format(
+            p.name, p.wins, p.need, p.greed, p.transmog, p.pass), channel)
+    end
+end
+
+local function createLootRow(parent, index)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(lootRowHeight)
+    row:SetPoint("TOPLEFT", 0, -(index - 1) * lootRowHeight)
+    row:SetPoint("RIGHT")
+    if index % 2 == 0 then
+        local bg = row:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(1, 1, 1, 0.05)
+    end
+    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    row.cells = {}
+    local x = 6
+    for i, column in ipairs(lootColumns) do
+        local cell = row:CreateFontString(nil, "OVERLAY", i == 1 and "GameFontNormal" or "GameFontHighlight")
+        cell:SetPoint("LEFT", x, 0)
+        cell:SetWidth(column.width)
+        cell:SetJustifyH(column.justify or "CENTER")
+        cell:SetWordWrap(false)
+        row.cells[column.key] = cell
+        x = x + column.width
+    end
+    row:SetScript("OnEnter", function(self)
+        local p = self.player
+        if not p then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(colored(p))
+        if #p.items == 0 then
+            GameTooltip:AddLine(p.wins > 0 and "Zoznam itemov neprišiel." or "Nič nevyhral.", 0.7, 0.7, 0.7)
+        else
+            for _, item in ipairs(p.items) do
+                GameTooltip:AddLine(item)
+            end
+        end
+        if p.worst then
+            GameTooltip:AddLine(("Rolly: najvyšší %d, najnižší %d"):format(p.best, p.worst), 0.7, 0.7, 0.7)
+        end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", GameTooltip_Hide)
+    return row
+end
+
+local function createLootFrame()
+    local f = CreateFrame("Frame", "HelloForeverLootFrame", UIParent, "BasicFrameTemplateWithInset")
+    f:SetSize(520, 360)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    tinsert(UISpecialFrames, "HelloForeverLootFrame")
+
+    f.titleText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    f.titleText:SetPoint("TOP", 0, -5)
+
+    local x = 18
+    for i, column in ipairs(lootColumns) do
+        local header = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        header:SetPoint("TOPLEFT", x, -34)
+        header:SetWidth(column.width)
+        header:SetJustifyH(column.justify or "CENTER")
+        header:SetText(column.title)
+        header:SetTextColor(1, 0.82, 0)
+        x = x + column.width
+    end
+    local line = f:CreateTexture(nil, "ARTWORK")
+    line:SetColorTexture(1, 0.82, 0, 0.4)
+    line:SetHeight(1)
+    line:SetPoint("TOPLEFT", 14, -50)
+    line:SetPoint("TOPRIGHT", -14, -50)
+
+    local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 12, -54)
+    scroll:SetPoint("BOTTOMRIGHT", -32, 96)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(476, 1)
+    scroll:SetScrollChild(content)
+    f.content = content
+    f.rows = {}
+
+    f.titles = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    f.titles:SetPoint("BOTTOMLEFT", 18, 44)
+    f.titles:SetPoint("RIGHT", -18, 0)
+    f.titles:SetJustifyH("LEFT")
+    f.titles:SetSpacing(3)
+
+    f.source = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    f.source:SetPoint("BOTTOMLEFT", 18, 18)
+
+    local button = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    button:SetSize(140, 24)
+    button:SetPoint("BOTTOMRIGHT", -14, 12)
+    button:SetText("Poslať do party")
+    button:SetScript("OnClick", function()
+        sendLootToChat(f.data)
+    end)
+    return f
+end
+
+showLoot = function(data, source)
+    lootFrame = lootFrame or createLootFrame()
+    lootFrame.data = data
+    lootFrame.titleText:SetText("Loot za " .. data.dungeon)
+    local list = sortedPlayers(data)
+    for i, p in ipairs(list) do
+        local row = lootFrame.rows[i] or createLootRow(lootFrame.content, i)
+        lootFrame.rows[i] = row
+        row.player = p
+        row.cells.name:SetText((i == 1 and p.wins > 0 and "|TInterface\\GroupFrame\\UI-Group-LeaderIcon:12|t " or "")
+            .. colored(p))
+        row.cells.wins:SetText(p.wins > 0 and "|cff33ff99" .. p.wins .. "|r" or "|cff8080800|r")
+        for _, key in ipairs({ "need", "greed", "transmog", "pass" }) do
+            row.cells[key]:SetText(p[key] > 0 and p[key] or "|cff808080–|r")
+        end
+        row.cells.best:SetText(p.best or "|cff808080–|r")
+        row:Show()
+    end
+    for i = #list + 1, #lootFrame.rows do
+        lootFrame.rows[i]:Hide()
+    end
+    lootFrame.content:SetHeight(math.max(1, #list * lootRowHeight))
+
+    local lines = {}
+    for _, title in ipairs(lootTitles(data)) do
+        lines[#lines + 1] = ("|cffffd100%s:|r %s |cffa0a0a0(%s)|r"):format(title.label, colored(title.player), title.value)
+    end
+    if #list == 0 then
+        lines[1] = "|cffa0a0a0Zatiaľ sa o nič nerollovalo.|r"
+    end
+    local half = math.ceil(#lines / 2)
+    local first, second = {}, {}
+    for i, text in ipairs(lines) do
+        if i <= half then first[#first + 1] = text else second[#second + 1] = text end
+    end
+    lootFrame.titles:SetText(table.concat(first, "     ") .. "\n" .. table.concat(second, "     "))
+    lootFrame.source:SetText((source and "Výsledky od " .. source .. " · " or "") .. data.drops .. " itemov")
+    lootFrame:Show()
+end
+
+-- Rozosielanie: "lt:meno;class;výhry;need;greed;transmog;pass;najvyšší;najnižší" pre každého
+-- hráča a na koniec "lte:počet_itemov;dungeon". Kto má menej údajov, prevezme leaderove.
+local function broadcastLoot()
+    local channel = partyChannel()
+    if not channel or not loot or loot.drops == 0 then
+        return
+    end
+    for _, p in ipairs(sortedPlayers(loot)) do
+        C_ChatInfo.SendAddonMessage(challengePrefix, "lt:" .. table.concat({ p.name, p.class or "", p.wins, p.need,
+            p.greed, p.transmog, p.pass, p.best or "", p.worst or "" }, ";"), channel)
+    end
+    C_ChatInfo.SendAddonMessage(challengePrefix, "lte:" .. loot.drops .. ";" .. loot.dungeon, channel)
+end
+
+local incomingLoot = {}
+local lootNet = CreateFrame("Frame")
+if registered then
+    lootNet:RegisterEvent("CHAT_MSG_ADDON")
+end
+lootNet:SetScript("OnEvent", function(_, _, prefix, message, channel, sender)
+    if issecretvalue(prefix) or prefix ~= challengePrefix or issecretvalue(message) or issecretvalue(sender)
+        or issecretvalue(channel) or isSelf(sender) or not inGroupChannel(channel) then
+        return
+    end
+    local row = message:match("^lt:(.+)$")
+    if row then
+        local f = { strsplit(";", row) }
+        local data = incomingLoot[sender] or { players = {} }
+        incomingLoot[sender] = data
+        local p = lootPlayer(data, f[1], f[2] ~= "" and f[2] or nil)
+        p.wins, p.need, p.greed = tonumber(f[3]) or 0, tonumber(f[4]) or 0, tonumber(f[5]) or 0
+        p.transmog, p.pass = tonumber(f[6]) or 0, tonumber(f[7]) or 0
+        p.best, p.worst = tonumber(f[8]), tonumber(f[9])
+        return
+    end
+    local drops, dungeon = message:match("^lte:(%d+);(.*)$")
+    if drops then
+        local data = incomingLoot[sender]
+        incomingLoot[sender] = nil
+        if data then
+            data.drops, data.dungeon = tonumber(drops), dungeon
+            if not loot or loot.drops < data.drops then
+                showLoot(data, stripRealm(sender))
+            end
+        end
+    end
+end)
+
+-- Koniec dungeonu. Posledný boss sa zisťuje z Encounter Journalu; po jeho porazení
+-- sa čaká, kým sa dorolluje jeho loot (max 2 min), potom sa okno ukáže.
+local function lastBossID()
+    if not (EJ_GetInstanceForMap and EJ_SelectInstance and EJ_GetEncounterInfoByIndex and C_Map) then
+        return
+    end
+    local ok, map = pcall(C_Map.GetBestMapForUnit, "player")
+    local instance = ok and map and EJ_GetInstanceForMap(map)
+    if not instance or instance == 0 then
+        return
+    end
+    EJ_SelectInstance(instance)
+    local last, i = nil, 1
+    while true do
+        local name, _, _, _, _, _, encounterID = EJ_GetEncounterInfoByIndex(i, instance)
+        if not name then
+            break
+        end
+        last, i = encounterID, i + 1
+    end
+    return last
+end
+
+local function finishLoot()
+    if not loot or loot.finished then
+        return
+    end
+    loot.finished = true
+    if loot.drops > 0 then
+        showLoot(loot)
+        if UnitIsGroupLeader("player") then
+            broadcastLoot()
+        end
+    end
+end
+
+local function bossLootResolved(encounterID)
+    if not (C_LootHistory and C_LootHistory.GetSortedDropsForEncounter) then
+        return true
+    end
+    local ok, drops = pcall(C_LootHistory.GetSortedDropsForEncounter, encounterID)
+    if not ok or type(drops) ~= "table" then
+        return true
+    end
+    for _, drop in ipairs(drops) do
+        if type(drop) == "table" and type(drop.winner) ~= "table" and not plain(drop.allPassed, "boolean") then
+            return false
+        end
+    end
+    return #drops > 0
+end
+
+local function waitForBossLoot(encounterID)
+    local started = GetTime()
+    local ticker
+    ticker = C_Timer.NewTicker(2, function()
+        local waited = GetTime() - started
+        if bossLootResolved(encounterID) and waited >= 6 or waited >= 120 then
+            ticker:Cancel()
+            finishLoot()
+        end
+    end)
+end
+
+local lootTracker = CreateFrame("Frame")
+lootTracker:RegisterEvent("ADDON_LOADED")
+lootTracker:RegisterEvent("PLAYER_ENTERING_WORLD")
+lootTracker:RegisterEvent("ENCOUNTER_END")
+lootTracker:SetScript("OnEvent", function(_, event, arg1, _, _, _, success)
+    if event == "ADDON_LOADED" then
+        if arg1 == "HelloForever" and type(HelloForeverLoot) == "table" and type(HelloForeverLoot.players) == "table" then
+            loot = HelloForeverLoot
+        end
+    elseif event == "ENCOUNTER_END" then
+        local encounterID = plain(arg1, "number")
+        if encounterID and plain(success, "number") == 1 and encounterID == lastBossID() then
+            waitForBossLoot(encounterID)
+        end
+    else
+        local name, instanceType, _, _, _, _, _, instanceID = GetInstanceInfo()
+        if instanceType == "party" or instanceType == "raid" then
+            if not loot or loot.finished or loot.instanceID ~= instanceID then
+                newLootSession(name, instanceID)
+            end
+        elseif loot and loot.instanceID and not UnitIsDeadOrGhost("player") then
+            -- Záloha, keď sa posledný boss nerozpoznal; po smrti (duch vonku) sa nekončí.
+            finishLoot()
+        end
+    end
+end)
+
+local function lootCommand(args)
+    local sub = (args or ""):lower():match("^%s*(%S*)")
+    if sub == "test" then
+        local data = { dungeon = "Deadmines (ukážka)", players = {}, drops = 9 }
+        local fake = {
+            { "Thorgrim", "WARRIOR", 3, 4, 2, 0, 1, 97, 12, { "|cff0070dd[Smelting Pants]|r", "|cff0070dd[Cruel Barb]|r",
+                "|cff1eff00[Lavishly Jeweled Ring]|r" } },
+            { "Lunaria", "MAGE", 2, 1, 5, 1, 0, 88, 3, { "|cffa335ee[Cape of the Brotherhood]|r", "|cff1eff00[Silver-thread Cloak]|r" } },
+            { "Shadowkiss", "ROGUE", 2, 3, 1, 0, 3, 76, 21, { "|cff0070dd[Blackened Defias Belt]|r", "|cff1eff00[Thief's Blade]|r" } },
+            { "Bramblehoof", "DRUID", 1, 0, 2, 3, 2, 64, 1, { "|cff1eff00[Emberstone Staff]|r" } },
+            { "Holymolly", "PRIEST", 0, 0, 0, 0, 9, nil, nil, {} },
+            { "Sharpshot", "HUNTER", 1, 2, 2, 0, 4, 91, 30, { "|cff0070dd[Gold-flecked Gloves]|r" } },
+        }
+        for _, f in ipairs(fake) do
+            local p = lootPlayer(data, f[1], f[2])
+            p.wins, p.need, p.greed, p.transmog, p.pass, p.best, p.worst, p.items =
+                f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]
+        end
+        showLoot(data, "ukážka")
+    elseif sub == "reset" then
+        local name, _, _, _, _, _, _, instanceID = GetInstanceInfo()
+        newLootSession(name, instanceID)
+        print("HelloForever: loot tabuľka vynulovaná.")
+        if lootFrame and lootFrame:IsShown() then
+            showLoot(loot)
+        end
+    elseif sub == "party" then
+        if loot then sendLootToChat(loot) else print("HelloForever: zatiaľ žiadny loot.") end
+    else
+        if not loot then
+            local name, _, _, _, _, _, _, instanceID = GetInstanceInfo()
+            newLootSession(name, instanceID)
+        end
+        showLoot(loot)
+    end
 end
 
 local lastLoot = "žiadny"
@@ -516,10 +1094,18 @@ lootEvents:SetScript("OnEvent", function(_, _, encounterID, lootListID)
         return
     end
     local ok, drop = pcall(C_LootHistory.GetSortedInfoForDrop, encounterID, lootListID)
-    if not ok or type(drop) ~= "table" or type(drop.winner) ~= "table" then
+    if not ok or type(drop) ~= "table" then
+        return
+    end
+    local allPassed = plain(drop.allPassed, "boolean")
+    if type(drop.winner) ~= "table" and not allPassed then
         return
     end
     finishedDrops[key] = true
+    recordLootDrop(drop)
+    if allPassed then
+        return
+    end
 
     local item = plain(drop.itemHyperlink, "string") or "item"
     local myRoll, myState, iWon = nil, nil, plain(drop.winner.isSelf, "boolean")
@@ -537,8 +1123,15 @@ lootEvents:SetScript("OnEvent", function(_, _, encounterID, lootListID)
     end
     local rollType = rollNames[myState] or "?"
 
+    -- Výhra má prednosť: Need 1 proti samým Greedom je stále výhra, hrá win zvuk.
     if iWon then
         lastLoot = ("%s: vyhral si, %s %s"):format(item, rollType, tostring(myRoll or "?")) .. lootSound("win")
+        return
+    end
+
+    if isSpecialRoll(myRoll) then
+        playSpecialRoll(myRoll)
+        lastLoot = ("%s: hodil si %s %d"):format(item, rollType, myRoll)
         return
     end
 
@@ -565,7 +1158,7 @@ local function sendChallenge(kind)
     if result == Enum.SendAddonMessageResult.Success or result == true then
         startSession(kind, channel)
         print("HelloForever: výzva odoslaná cez " .. channel
-            .. ". Hodil si tiež, výsledky všetkých prídu do party naraz (najneskôr o 30 s).")
+            .. ". Hodil si tiež, výsledky všetkých prídu do party naraz (najneskôr o 15 s).")
     else
         print("HelloForever: výzvu sa nepodarilo odoslať (kód " .. tostring(result) .. ").")
     end
@@ -637,11 +1230,15 @@ local helpLines = {
     "|cffffd100/iq test|r, |cffffd100/cicina test|r - lokálne ukáže okno výzvy, nič neposiela.",
     "|cffffd100/melisko|r - náhodný melisko zvuk, počuje ho aj party.",
     "|cffffd100/hf rnd|r - náhodný zvuk zo všetkých zvukov, počuje ho aj party.",
+    "|cffffd100/hf loot|r - okno s loot tabuľkou dungeonu (kto koľko Need/Greed/Pass a výhier).",
+    "|cffffd100/hf loot test|r - ukážka okna s vymyslenými hráčmi; |cffffd100/hf loot party|r pošle tabuľku do chatu,"
+        .. " |cffffd100/hf loot reset|r ju vynuluje.",
     "|cffffd100/hf help|r - tento zoznam.",
     "|cffffd100/hfdebug|r - stav addonu; |cffffd100/hfdebug sounds|r skontroluje zvukové súbory,"
-        .. " |cffffd100/hfdebug sound win||loss||melisko|r prehrá ukážku len tebe.",
+        .. " |cffffd100/hfdebug sound win||loss||melisko||roll1||roll7||roll9|r prehrá ukážku len tebe.",
     "Automaticky: keď v party do minúty niekto hodí /iq alebo /cicina viac/menej ako ty, zaznie loss/win zvuk."
-        .. " Pri rolle o item (Need/Greed/Transmog) zaznie s 70 % šancou.",
+        .. " Pri rolle o item (Need/Greed/Transmog) zaznie vždy.",
+    "Keď ti padne 1, 7 alebo 9 (/iq, /cicina, výzva aj roll o item), zaznie ti špeciálny zvuk.",
 }
 
 SLASH_HELLOFOREVERHF1 = "/hf"
@@ -649,6 +1246,8 @@ SlashCmdList["HELLOFOREVERHF"] = function(args)
     local command = (args or ""):lower():match("^%s*(%S*)")
     if command == "rnd" then
         randomSound()
+    elseif command == "loot" then
+        lootCommand((args or ""):match("^%s*%S+%s*(.*)$"))
     else
         if command ~= "" and command ~= "help" then
             print("HelloForever: neznámy príkaz /hf " .. command .. ".")

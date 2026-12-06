@@ -1,5 +1,6 @@
 ## Interface: 16001
 ## Title: Hello Forever
 ## Version: 0.8.0
+## SavedVariablesPerCharacter: HelloForeverLoot
 
 HelloForever.lua
