@@ -179,7 +179,7 @@ local soundSets = {
 local meliskoSounds = soundSets.melisko
 
 -- Z ktorých sád sa berie zvuk pri výhre a prehre. Prehra berie aj melisko.
--- Každý súbor v spojených sadách má rovnakú šancu.
+-- Výber z poolu je vážený: menej prehrané zvuky majú väčšiu šancu (viď pickRandom).
 local soundPools = {
     melisko = { "melisko" },
     win = { "win" },
@@ -190,52 +190,103 @@ local soundPools = {
     roll9 = { "roll9" },
 }
 
-local function playSound(setName, index)
+-- Počítadlo prehratí (len v pamäti, vynuluje sa po /reload alebo reštarte). Zvuk,
+-- ktorý hral menej, má pri náhodnom výbere väčšiu šancu: váha = 1 / (1 + počet
+-- prehratí nad minimom). Rátajú sa len zvuky po rolle (playRandom), nie /melisko
+-- ani /hf rnd (ani keď ich pošle niekto z party).
+-- Nastavenia (Esc → Options → AddOns → Hello Forever, alebo /hf config).
+-- Ukladajú sa do HelloForeverDB (spoločné pre všetky postavy).
+local settingDefaults = {
+    alwaysItemSound = true, -- po rolle o item vždy zvuk
+    itemSoundChance = 50,   -- % šanca na zvuk po rolle o item, keď nie je "vždy"
+    roll1Chance = 15,       -- % šanca na roll1 zvuk pri prehre
+    weightStrength = 1,     -- 0 = čistý random, vyššie = viac uprednostní menej prehrané
+    compareSounds = true,   -- win/loss zvuky pri /iq, /cicina a výzvach
+    specialSounds = true,   -- špeciálne zvuky pri 1, 7, 9
+}
+local function cfg(key)
+    local db = HelloForeverDB
+    if type(db) == "table" and db[key] ~= nil then
+        return db[key]
+    end
+    return settingDefaults[key]
+end
+local function setCfg(key, value)
+    HelloForeverDB = type(HelloForeverDB) == "table" and HelloForeverDB or {}
+    HelloForeverDB[key] = value
+end
+
+local soundPlayCounts = {}
+local function playCounts()
+    return soundPlayCounts
+end
+local function soundKey(set, index)
+    return set.folder .. "/" .. set[index]
+end
+
+local function playSound(setName, index, countIt)
     local set = soundSets[setName]
-    local file = set[index or math.random(#set)]
-    return PlaySoundFile(soundRoot .. set.folder .. "\\" .. file, "Master"), set.folder .. "/" .. file
+    index = index or math.random(#set)
+    local key = soundKey(set, index)
+    if countIt then
+        local counts = playCounts()
+        counts[key] = (counts[key] or 0) + 1
+    end
+    return PlaySoundFile(soundRoot .. set.folder .. "\\" .. set[index], "Master"), key
 end
 local function playMelisko(index)
     return playSound("melisko", index)
 end
 -- Vyberie náhodný súbor z poolu; vráti názov sady a číslo súboru v nej.
+-- Menej prehrané zvuky majú väčšiu šancu (viď playCounts).
 local function pickRandom(poolName)
-    local pool, total = soundPools[poolName], 0
-    for _, setName in ipairs(pool) do
-        total = total + #soundSets[setName]
+    local counts, minCount = playCounts(), math.huge
+    local candidates = {}
+    for _, setName in ipairs(soundPools[poolName]) do
+        local set = soundSets[setName]
+        for index = 1, #set do
+            local count = counts[soundKey(set, index)] or 0
+            candidates[#candidates + 1] = { setName, index, count }
+            minCount = math.min(minCount, count)
+        end
     end
-    if total == 0 then
+    if #candidates == 0 then
         return
     end
-    local pick = math.random(total)
-    for _, setName in ipairs(pool) do
-        local count = #soundSets[setName]
-        if pick <= count then
-            return setName, pick
-        end
-        pick = pick - count
+    local total, strength = 0, cfg("weightStrength")
+    for _, c in ipairs(candidates) do
+        c[4] = 1 / (1 + c[3] - minCount) ^ strength
+        total = total + c[4]
     end
+    local pick = math.random() * total
+    for _, c in ipairs(candidates) do
+        pick = pick - c[4]
+        if pick <= 0 then
+            return c[1], c[2]
+        end
+    end
+    local last = candidates[#candidates]
+    return last[1], last[2]
 end
 local function playRandom(poolName)
     local setName, index = pickRandom(poolName)
     if not setName then
         return false, poolName .. " (prázdna sada)"
     end
-    return playSound(setName, index)
+    return playSound(setName, index, true)
 end
 
 -- Padla mi 1, 7 alebo 9: špeciálny zvuk len pre mňa namiesto win/loss.
 local specialRolls = { [1] = "roll1", [7] = "roll7", [9] = "roll9" }
--- Prehra: s 15 % šancou zaznie zvuk z roll1, inak klasicky loss/melisko.
-local lossRollOneChance = 0.15
+-- Prehra: so šancou z nastavení (predvolene 15 %) zaznie zvuk z roll1, inak loss/melisko.
 local function playLoss()
-    if math.random() < lossRollOneChance then
+    if math.random() * 100 < cfg("roll1Chance") then
         return playRandom("roll1")
     end
     return playRandom("loss")
 end
 local function isSpecialRoll(value)
-    return specialRolls[value] ~= nil
+    return cfg("specialSounds") and specialRolls[value] ~= nil
 end
 local function playSpecialRoll(value)
     playRandom(specialRolls[value])
@@ -267,11 +318,15 @@ local function compareRolls(kind)
     end
     if higherBy then
         mine.lost = true
-        playLoss()
+        if cfg("compareSounds") then
+            playLoss()
+        end
         print(("HelloForever: %s má %d, ty %d. Prehral si."):format(higherBy, higherValue, mine.value))
     elseif lowerBy and not mine.won then
         mine.won = true
-        playRandom("win")
+        if cfg("compareSounds") then
+            playRandom("win")
+        end
         print(("HelloForever: %s má %d, ty %d. Vyhral si."):format(lowerBy, lowerValue, mine.value))
     end
 end
@@ -316,6 +371,9 @@ end
 local function playResultSound(myValue, values)
     if isSpecialRoll(myValue) then
         playSpecialRoll(myValue)
+        return
+    end
+    if not cfg("compareSounds") then
         return
     end
     local skippedMine, higher, lower = false, false, false
@@ -599,8 +657,10 @@ local function isRoll(state)
         or state == rollStates.Greed or state == rollStates.Transmog)
 end
 
-local function lootSound(setName)
-    if setName == "loss" then
+local function lootSound(setName, soundOn)
+    if not soundOn then
+        return " (bez zvuku)"
+    elseif setName == "loss" then
         playLoss()
     else
         playRandom(setName)
@@ -617,7 +677,11 @@ local lootFrame
 local showLoot
 
 local function newLootSession(name, instanceID)
-    loot = { dungeon = name or "?", instanceID = instanceID, players = {}, drops = 0 }
+    -- Predošlý run s lootom sa odloží ako "posledný dungeon run".
+    if loot and loot.drops > 0 then
+        HelloForeverLastRun = loot
+    end
+    loot ={ dungeon = name or "?", instanceID = instanceID, players = {}, drops = 0 }
     HelloForeverLoot = loot
 end
 
@@ -1079,6 +1143,194 @@ local function lootCommand(args)
     end
 end
 
+-- Posledný dokončený dungeon run; keď ešte nie je, aktuálny run (ak má loot).
+local function showLastRun()
+    local data
+    if loot and loot.finished and loot.drops > 0 then
+        data = loot
+    elseif type(HelloForeverLastRun) == "table" and type(HelloForeverLastRun.players) == "table" then
+        data = HelloForeverLastRun
+    elseif loot and loot.drops > 0 then
+        data = loot
+    end
+    if data then
+        showLoot(data)
+    else
+        print("HelloForever: zatiaľ nie je uložený žiadny dungeon run.")
+    end
+end
+
+-- Panel nastavení v Esc → Options → AddOns. Vlastné prvky (nie Settings šablóny),
+-- aby to fungovalo aj na Classic klientoch.
+local settingsCategory
+local settingsPanel
+-- Rovnaká ikona ako v .toc (## IconTexture), zobrazí sa aj v zozname addonov.
+local addonIcon = "Interface\\Icons\\INV_Misc_Drum_01"
+
+local function createCheckbox(parent, anchor, key, label, tooltip)
+    local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    check:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -8)
+    local text = check:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    text:SetPoint("LEFT", check, "RIGHT", 4, 1)
+    text:SetText(label)
+    check.refresh = function()
+        check:SetChecked(cfg(key))
+    end
+    check:SetScript("OnClick", function(self)
+        setCfg(key, self:GetChecked() and true or false)
+        parent.refreshAll()
+    end)
+    check:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(label)
+        GameTooltip:AddLine(tooltip, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    check:SetScript("OnLeave", GameTooltip_Hide)
+    return check
+end
+
+local function createSlider(parent, anchor, key, label, minValue, maxValue, step, format, enabledIf)
+    local holder = CreateFrame("Frame", nil, parent)
+    holder:SetSize(320, 44)
+    holder:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 4, -12)
+    local title = holder:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT")
+    local slider = CreateFrame("Slider", nil, holder)
+    slider:SetOrientation("HORIZONTAL")
+    slider:SetSize(260, 16)
+    slider:SetPoint("TOPLEFT", 0, -20)
+    slider:SetMinMaxValues(minValue, maxValue)
+    slider:SetValueStep(step)
+    slider:SetObeyStepOnDrag(true)
+    slider:EnableMouseWheel(true)
+    local track = slider:CreateTexture(nil, "BACKGROUND")
+    track:SetColorTexture(0, 0, 0, 0.6)
+    track:SetPoint("LEFT")
+    track:SetPoint("RIGHT")
+    track:SetHeight(6)
+    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+    local low = holder:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    low:SetPoint("TOPLEFT", slider, "BOTTOMLEFT", 0, -1)
+    low:SetText(format(minValue))
+    local high = holder:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    high:SetPoint("TOPRIGHT", slider, "BOTTOMRIGHT", 0, -1)
+    high:SetText(format(maxValue))
+
+    local function updateTitle(value)
+        title:SetText(label .. ": |cffffffff" .. format(value) .. "|r")
+    end
+    slider:SetScript("OnValueChanged", function(_, value)
+        value = math.floor(value / step + 0.5) * step
+        updateTitle(value)
+        if holder.ready then
+            setCfg(key, value)
+        end
+    end)
+    slider:SetScript("OnMouseWheel", function(self, delta)
+        self:SetValue(self:GetValue() + delta * step)
+    end)
+    holder.refresh = function()
+        holder.ready = false
+        slider:SetValue(cfg(key))
+        updateTitle(cfg(key))
+        holder.ready = true
+        local enabled = not enabledIf or enabledIf()
+        slider:EnableMouse(enabled)
+        slider:EnableMouseWheel(enabled)
+        holder:SetAlpha(enabled and 1 or 0.4)
+    end
+    return holder
+end
+
+local function createSettingsPanel()
+    local panel = CreateFrame("Frame")
+    panel.name = "Hello Forever"
+    local widgets = {}
+    panel.refreshAll = function()
+        for _, widget in ipairs(widgets) do
+            widget.refresh()
+        end
+    end
+    local function add(widget)
+        widgets[#widgets + 1] = widget
+        return widget
+    end
+    local function percent(v) return math.floor(v + 0.5) .. " %" end
+
+    local icon = panel:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(28, 28)
+    icon:SetPoint("TOPLEFT", 16, -12)
+    icon:SetTexture(addonIcon)
+    local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    header:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+    header:SetText("Hello Forever")
+
+    local always = add(createCheckbox(panel, header, "alwaysItemSound", "Vždy prehrať zvuk po rolle o item",
+        "Po Need/Greed/Transmog vždy zaznie win/loss zvuk. Keď je vypnuté, zaznie len so šancou nižšie."))
+    always:SetPoint("TOPLEFT", icon, "BOTTOMLEFT", -2, -12)
+    local itemChance = add(createSlider(panel, always, "itemSoundChance", "Šanca na zvuk po rolle o item",
+        0, 100, 5, percent, function() return not cfg("alwaysItemSound") end))
+    local roll1 = add(createSlider(panel, itemChance, "roll1Chance", "Šanca na roll1 zvuk pri prehre",
+        0, 100, 5, percent))
+    roll1:SetPoint("TOPLEFT", itemChance, "BOTTOMLEFT", 0, -16)
+    local weight = add(createSlider(panel, roll1, "weightStrength", "Uprednostniť menej prehrané zvuky",
+        0, 3, 0.5, function(v) return v == 0 and "vyp." or ("%.1fx"):format(v) end))
+    weight:SetPoint("TOPLEFT", roll1, "BOTTOMLEFT", 0, -16)
+    local compare = add(createCheckbox(panel, weight, "compareSounds", "Zvuky pri /iq, /cicina a výzvach",
+        "Win/loss zvuk, keď niekto v party hodí viac alebo menej ako ty."))
+    compare:SetPoint("TOPLEFT", weight, "BOTTOMLEFT", -6, -16)
+    local special = add(createCheckbox(panel, compare, "specialSounds", "Špeciálne zvuky pri 1, 7 a 9",
+        "Keď ti padne 1, 7 alebo 9, zaznie špeciálny zvuk namiesto win/loss."))
+
+    local lastRun = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    lastRun:SetSize(220, 26)
+    lastRun:SetPoint("TOPLEFT", special, "BOTTOMLEFT", 4, -20)
+    lastRun:SetText("Zobraziť posledný dungeon run")
+    lastRun:SetScript("OnClick", function()
+        showLastRun()
+        -- Okno nastavení by loot okno zakrylo, tak ho zavrieme.
+        if SettingsPanel and SettingsPanel:IsShown() then
+            HideUIPanel(SettingsPanel)
+        elseif InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then
+            HideUIPanel(InterfaceOptionsFrame)
+        end
+    end)
+
+    panel:SetScript("OnShow", panel.refreshAll)
+    return panel
+end
+
+local function registerSettings()
+    settingsPanel = createSettingsPanel()
+    if Settings and Settings.RegisterCanvasLayoutCategory then
+        settingsCategory = Settings.RegisterCanvasLayoutCategory(settingsPanel, settingsPanel.name)
+        Settings.RegisterAddOnCategory(settingsCategory)
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(settingsPanel)
+    end
+end
+
+local function openSettings()
+    if settingsCategory and Settings.OpenToCategory then
+        Settings.OpenToCategory(settingsCategory:GetID())
+    elseif InterfaceOptionsFrame_OpenToCategory then
+        -- Starší klient: treba volať dvakrát, inak sa niekedy otvorí len hlavná stránka.
+        InterfaceOptionsFrame_OpenToCategory(settingsPanel)
+        InterfaceOptionsFrame_OpenToCategory(settingsPanel)
+    end
+end
+
+local settingsLoader = CreateFrame("Frame")
+settingsLoader:RegisterEvent("ADDON_LOADED")
+settingsLoader:SetScript("OnEvent", function(self, _, name)
+    if name == "HelloForever" then
+        self:UnregisterEvent("ADDON_LOADED")
+        HelloForeverDB = type(HelloForeverDB) == "table" and HelloForeverDB or {}
+        registerSettings()
+    end
+end)
+
 local lastLoot = "žiadny"
 local finishedDrops = {}
 local lootEvents = CreateFrame("Frame")
@@ -1122,15 +1374,20 @@ lootEvents:SetScript("OnEvent", function(_, _, encounterID, lootListID)
         return
     end
     local rollType = rollNames[myState] or "?"
+    -- Nastavenie: vždy zvuk, alebo len s danou šancou.
+    local soundOn = cfg("alwaysItemSound") or math.random() * 100 < cfg("itemSoundChance")
 
     -- Výhra má prednosť: Need 1 proti samým Greedom je stále výhra, hrá win zvuk.
     if iWon then
-        lastLoot = ("%s: vyhral si, %s %s"):format(item, rollType, tostring(myRoll or "?")) .. lootSound("win")
+        lastLoot = ("%s: vyhral si, %s %s"):format(item, rollType, tostring(myRoll or "?"))
+            .. lootSound("win", soundOn)
         return
     end
 
     if isSpecialRoll(myRoll) then
-        playSpecialRoll(myRoll)
+        if soundOn then
+            playSpecialRoll(myRoll)
+        end
         lastLoot = ("%s: hodil si %s %d"):format(item, rollType, myRoll)
         return
     end
@@ -1138,7 +1395,7 @@ lootEvents:SetScript("OnEvent", function(_, _, encounterID, lootListID)
     local winner = plain(drop.winner.playerName, "string") or "niekto"
     local winnerRoll = plain(drop.winner.roll, "number")
     lastLoot = ("%s: vyhral %s (%s), ty %s %s"):format(item, winner, tostring(winnerRoll or "?"),
-        rollType, tostring(myRoll or "?")) .. lootSound("loss")
+        rollType, tostring(myRoll or "?")) .. lootSound("loss", soundOn)
     print(("HelloForever: %s vyhral %s (%s), ty si hodil %s."):format(winner, item,
         tostring(winnerRoll or "?"), tostring(myRoll or "?")))
 end)
@@ -1201,7 +1458,7 @@ SlashCmdList["HELLOFOREVERMELISKO"] = function()
     if not sharedSoundReady() then
         return
     end
-    local index = math.random(#meliskoSounds)
+    local _, index = pickRandom("melisko")
     playMelisko(index)
     local channel = partyChannel()
     if channel then
@@ -1222,7 +1479,7 @@ local function randomSound()
 end
 
 local helpLines = {
-    "|cff33ff99HelloForever 0.8.0|r - príkazy:",
+    "|cff33ff99HelloForever 0.9.0|r - príkazy:",
     "|cffffd100/iq|r - vyžrebuje IQ 1-200 a pošle ho do kanála z chatového riadku (pod 50 pridá hlášku).",
     "|cffffd100/cicina|r - vyžrebuje 1-30 cm a pošle do kanála z chatového riadku (pod 5 pridá hlášku).",
     "|cffffd100/iq ask|r, |cffffd100/cicina ask|r - vyzve ostatných v party s addonom (okno Áno/Nie)."
@@ -1233,11 +1490,13 @@ local helpLines = {
     "|cffffd100/hf loot|r - okno s loot tabuľkou dungeonu (kto koľko Need/Greed/Pass a výhier).",
     "|cffffd100/hf loot test|r - ukážka okna s vymyslenými hráčmi; |cffffd100/hf loot party|r pošle tabuľku do chatu,"
         .. " |cffffd100/hf loot reset|r ju vynuluje.",
+    "|cffffd100/hf last|r - loot tabuľka posledného dungeon runu.",
+    "|cffffd100/hf config|r - nastavenia (aj v Esc → Options → AddOns → Hello Forever).",
     "|cffffd100/hf help|r - tento zoznam.",
     "|cffffd100/hfdebug|r - stav addonu; |cffffd100/hfdebug sounds|r skontroluje zvukové súbory,"
         .. " |cffffd100/hfdebug sound win||loss||melisko||roll1||roll7||roll9|r prehrá ukážku len tebe.",
     "Automaticky: keď v party do minúty niekto hodí /iq alebo /cicina viac/menej ako ty, zaznie loss/win zvuk."
-        .. " Pri rolle o item (Need/Greed/Transmog) zaznie vždy.",
+        .. " Pri rolle o item (Need/Greed/Transmog) podľa nastavení (predvolene vždy).",
     "Keď ti padne 1, 7 alebo 9 (/iq, /cicina, výzva aj roll o item), zaznie ti špeciálny zvuk.",
 }
 
@@ -1248,6 +1507,10 @@ SlashCmdList["HELLOFOREVERHF"] = function(args)
         randomSound()
     elseif command == "loot" then
         lootCommand((args or ""):match("^%s*%S+%s*(.*)$"))
+    elseif command == "last" then
+        showLastRun()
+    elseif command == "config" then
+        openSettings()
     else
         if command ~= "" and command ~= "help" then
             print("HelloForever: neznámy príkaz /hf " .. command .. ".")
@@ -1291,7 +1554,7 @@ SlashCmdList["HELLOFOREVERDEBUG"] = function(args)
             .. (#missing > 0 and " Chýba: " .. table.concat(missing, ", ") .. ". Po pridaní súboru reštartuj hru." or ""))
         return
     end
-    print("HelloForever 0.8.0 | registrácia: " .. tostring(registered)
+    print("HelloForever 0.9.0 | registrácia: " .. tostring(registered)
         .. " | skupina: " .. (partyChannel() or "žiadna") .. " | prijatá výzva: " .. lastReceived
         .. " | posledný cudzí výsledok: " .. lastRoll .. " | posledný roll o item: " .. lastLoot)
 end

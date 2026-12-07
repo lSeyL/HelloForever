@@ -1,6 +1,8 @@
 ## Interface: 16001
 ## Title: Hello Forever
-## Version: 0.8.0
-## SavedVariablesPerCharacter: HelloForeverLoot
+## Version: 0.9.0
+## IconTexture: Interface\Icons\INV_Misc_Drum_01
+## SavedVariables: HelloForeverDB
+## SavedVariablesPerCharacter: HelloForeverLoot, HelloForeverLastRun
 
 HelloForever.lua
