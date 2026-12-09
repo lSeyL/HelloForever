@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: Hello Forever
-## Version: 0.9.0
+## Version: 0.9.1
 ## IconTexture: Interface\Icons\INV_Misc_Drum_01
 ## SavedVariables: HelloForeverDB
 ## SavedVariablesPerCharacter: HelloForeverLoot, HelloForeverLastRun

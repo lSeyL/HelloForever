@@ -134,6 +134,10 @@ local soundSets = {
         "yoda.mp3",
         "dobre-tak-tych.mp3",
         "tutovka.mp3",
+        "homelander.mp3",
+        "say2.ogg",
+        "will-smith.mp3",
+        "yipeee_loong.mp3",
     },
     loss = {
         folder = "random-rollloss-sounds",
@@ -155,6 +159,20 @@ local soundSets = {
         "norka-rage3.mp3",
         "rysave-prasce.mp3",
         "to-mi-nevychadza.mp3",
+        "plankton.mp3",
+        "ahh-echo.mp3",
+        "augh-fast.mp3",
+        "cat-laugh.mp3",
+        "haggle3.ogg",
+        "idle1.ogg",
+        "murloc.mp3",
+        "no1.ogg",
+        "nokia.mp3",
+        "samsung.mp3",
+        "vine.mp3",
+        "norka-ojbt.mp3",
+        "norka-vrabec.mp3",
+        "norkaa-rage.mp3",
     },
     -- Hrá len tomu, komu padla 1 (/iq, /cicina, výzva, roll o item). Namiesto win/loss zvuku.
     roll1 = {
@@ -224,6 +242,45 @@ local function soundKey(set, index)
     return set.folder .. "/" .. set[index]
 end
 
+-- Meme obrázok: objaví sa s prechodom, chvíľu ostane, potom sa stratí.
+-- Súbory: images\<nazov>.tga (32-bit TGA s alpha, rozmery mocnina dvojky).
+-- Po pridaní nového súboru treba reštartovať hru, /reload nestačí.
+local memeFrame
+local function showMeme(file, width, height)
+    if not memeFrame then
+        memeFrame = CreateFrame("Frame", nil, UIParent)
+        memeFrame:SetPoint("CENTER", 0, 120)
+        memeFrame:SetFrameStrata("HIGH")
+        memeFrame.tex = memeFrame:CreateTexture(nil, "ARTWORK")
+        memeFrame.tex:SetAllPoints()
+
+        local ag = memeFrame:CreateAnimationGroup()
+        local fadeIn = ag:CreateAnimation("Alpha")
+        fadeIn:SetFromAlpha(0)
+        fadeIn:SetToAlpha(1)
+        fadeIn:SetDuration(0.5)
+        fadeIn:SetOrder(1)
+        local fadeOut = ag:CreateAnimation("Alpha")
+        fadeOut:SetFromAlpha(1)
+        fadeOut:SetToAlpha(0)
+        fadeOut:SetDuration(1)
+        fadeOut:SetStartDelay(3)
+        fadeOut:SetOrder(2)
+        ag:SetScript("OnFinished", function() memeFrame:Hide() end)
+        memeFrame.anim = ag
+    end
+    memeFrame:SetSize(width or 256, height or 256)
+    memeFrame.tex:SetTexture("Interface\\AddOns\\HelloForever\\images\\" .. (file or "meme"))
+    memeFrame.anim:Stop()
+    memeFrame:Show()
+    memeFrame.anim:Play()
+end
+
+-- Zvuky, ku ktorým sa ukáže aj obrázok: súbor zvuku -> obrázok a veľkosť na obrazovke.
+local soundMemes = {
+    ["plankton.mp3"] = { "plankton", 182, 300 },
+}
+
 local function playSound(setName, index, countIt)
     local set = soundSets[setName]
     index = index or math.random(#set)
@@ -232,7 +289,12 @@ local function playSound(setName, index, countIt)
         local counts = playCounts()
         counts[key] = (counts[key] or 0) + 1
     end
-    return PlaySoundFile(soundRoot .. set.folder .. "\\" .. set[index], "Master"), key
+    local willPlay = PlaySoundFile(soundRoot .. set.folder .. "\\" .. set[index], "Master")
+    local meme = soundMemes[set[index]]
+    if willPlay and meme then
+        showMeme(meme[1], meme[2], meme[3])
+    end
+    return willPlay, key
 end
 local function playMelisko(index)
     return playSound("melisko", index)
@@ -1297,7 +1359,11 @@ local function createSettingsPanel()
         end
     end)
 
+    -- Panel bez rodiča je od vytvorenia "zobrazený", takže prvé OnShow nepríde.
+    -- Hodnoty preto nastavíme hneď a OnShow ich obnoví pri ďalších otvoreniach.
+    panel:Hide()
     panel:SetScript("OnShow", panel.refreshAll)
+    panel.refreshAll()
     return panel
 end
 
@@ -1479,7 +1545,7 @@ local function randomSound()
 end
 
 local helpLines = {
-    "|cff33ff99HelloForever 0.9.0|r - príkazy:",
+    "|cff33ff99HelloForever 0.9.1|r - príkazy:",
     "|cffffd100/iq|r - vyžrebuje IQ 1-200 a pošle ho do kanála z chatového riadku (pod 50 pridá hlášku).",
     "|cffffd100/cicina|r - vyžrebuje 1-30 cm a pošle do kanála z chatového riadku (pod 5 pridá hlášku).",
     "|cffffd100/iq ask|r, |cffffd100/cicina ask|r - vyzve ostatných v party s addonom (okno Áno/Nie)."
@@ -1554,7 +1620,17 @@ SlashCmdList["HELLOFOREVERDEBUG"] = function(args)
             .. (#missing > 0 and " Chýba: " .. table.concat(missing, ", ") .. ". Po pridaní súboru reštartuj hru." or ""))
         return
     end
-    print("HelloForever 0.9.0 | registrácia: " .. tostring(registered)
+    print("HelloForever 0.9.1 | registrácia: " .. tostring(registered)
         .. " | skupina: " .. (partyChannel() or "žiadna") .. " | prijatá výzva: " .. lastReceived
         .. " | posledný cudzí výsledok: " .. lastRoll .. " | posledný roll o item: " .. lastLoot)
+end
+
+SLASH_HFMEME1 = "/hfmeme"
+SlashCmdList.HFMEME = function(args)
+    args = strtrim(args or "")
+    if args == "" then
+        showMeme("plankton", 182, 300)
+    else
+        showMeme(args)
+    end
 end
